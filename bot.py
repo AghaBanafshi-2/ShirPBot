@@ -1,0 +1,245 @@
+# -*- coding: utf-8 -*-
+"""پادشاه شیرها — ربات بله"""
+import os, time, json, random, logging, threading
+import requests
+from storage import GitHubJSONStore
+
+TOKEN = os.getenv("BALE_BOT_TOKEN", "").strip()
+ADMIN_ID = 448424297
+NAME = "پادشاه شیرها"
+API = "https://tapi.bale.ai/bot" + TOKEN
+DB_FILE = "shir_padeshah.json"
+S = requests.Session()
+S.headers.update({"User-Agent": "ShirPBot/2.0"})
+LOCK = threading.RLock()
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+
+DEFAULT = {"name":"","points":0,"bank":0,"roars":0,"level":1,"last_roar":0,
+"last_daily":0,"last_lottery":0,"wild_lions":0,"married_to":None,"gifts":0,
+"hidden":False,"locked":False,"title":None,"home":False,"duels_won":0,
+"roar_upgrade":1,"vip":False,"vip_until":0,"pending_marriage":None,"pending_duel":None}
+
+def load():
+    try:
+        with open(DB_FILE, encoding="utf-8") as f: d=json.load(f)
+    except (OSError, ValueError): d={"users":{},"groups":{},"last_offset":None}
+    if "users" not in d: d={"users":d,"groups":{},"last_offset":None}
+    d.setdefault("users",{}); d.setdefault("groups",{}); d.setdefault("last_offset",None)
+    return d
+
+db=load()
+store=GitHubJSONStore(DB_FILE, "shir_padeshah.json") if os.getenv("GITHUB_TOKEN") else None
+def save():
+    tmp=DB_FILE+".tmp"
+    with open(tmp,"w",encoding="utf-8") as f: json.dump(db,f,ensure_ascii=False,separators=(",",":"))
+    os.replace(tmp,DB_FILE)
+    if store:
+        try: store.schedule_commit()
+        except Exception: logging.exception("storage schedule failed")
+
+def user(uid):
+    u=db["users"].setdefault(str(uid),{})
+    for k,v in DEFAULT.items():
+        if k not in u: u[k]=v.copy() if isinstance(v,dict) else v
+    return u
+
+def api(method, data=None, timeout=12):
+    if not TOKEN: raise RuntimeError("BALE_BOT_TOKEN is not configured")
+    r=S.post(f"{API}/{method}",json=data or {},timeout=timeout)
+    r.raise_for_status()
+    out=r.json()
+    if not out.get("ok", True): raise RuntimeError(f"Bale API {method}: {out}")
+    return out
+
+def send(chat,text,markup=None,reply=None):
+    p={"chat_id":chat,"text":text}
+    if markup: p["reply_markup"]=markup
+    if reply: p["reply_to_message_id"]=reply
+    try: return api("sendMessage",p,8)
+    except Exception: logging.exception("sendMessage failed"); return None
+
+def callback(cb_id,text=""):
+    try: api("answerCallbackQuery",{"callback_query_id":cb_id,"text":text},5)
+    except Exception: pass
+
+def keyboard(uid):
+    rows=[["🦁 غرش کن","roar"],["🪪 پروفایل","profile"],["🎁 شانس روزانه","daily"],
+          ["🎰 قرعه‌کشی","lottery"],["🦁⬆️ ارتقای غرش","upgrade"],["🏆 برترین‌ها","top"],
+          ["🏦 بانک","bank"],["📚 قوانین","rules"]]
+    return {"inline_keyboard":[[{"text":t,"callback_data":f"{c}:{uid}"}] for t,c in rows]}
+
+def level(roars):
+    if roars<10:return 1
+    if roars<25:return 2
+    if roars<50:return 3
+    if roars<100:return 4
+    if roars<200:return 5
+    return 5+(roars-200)//150
+
+def vip(u):
+    if u["vip"] and u["vip_until"] and time.time()>u["vip_until"]:
+        u["vip"]=False; return False
+    return bool(u["vip"])
+
+def profile(uid):
+    u=user(uid)
+    return (f"🪪 پروفایل شیری\n🦁 نام: {u['name'] or 'شیر ناشناس'}\n👑 لقب: {u['title'] or 'ندارد'}"
+    f"\n🪙 امتیاز: {u['points']}\n🏦 بانک: {u['bank']}\n🦁 غرش‌ها: {u['roars']}\n⭐ سطح: {u['level']}"
+    f"\n🐾 شیر وحشی: {u['wild_lions']}\n⚔️ برد دوئل: {u['duels_won']}\n💍 همسر: {u['married_to'] or 'ندارد'}")
+
+def roar(uid,chat,gid=None):
+    u=user(uid); now=time.time(); wait=15 if vip(u) else max(5,30-(u["level"]-1)*2)
+    left=wait-(now-u["last_roar"])
+    if left>0: send(chat,f"😴 {int(left)+1} ثانیه دیگه صبر کن!"); return
+    old=u["level"]; u["roars"]+=1; u["last_roar"]=now
+    u["level"]=level(u["roars"]); gain=(10+u["roar_upgrade"]*5)*(2 if vip(u) else 1)
+    u["points"]+=gain
+    msg=f"🦁 غرشیدی!\n\n🪙 +{gain} غرش‌پوینت\n⭐ سطح {u['level']} | 🪙 {u['points']}"
+    if u["level"]>old:
+        bonus=u["level"]*50; u["points"]+=bonus; msg+=f"\n🎉 ارتقای سطح! +{bonus}"
+    if gid:
+        g=db["groups"].setdefault(str(gid),{"roars":0,"wild_lions":0}); g["roars"]+=1
+        if g["roars"]%25==0:
+            g["wild_lions"]+=1; u["wild_lions"]+=1; msg+="\n🦁✨ یک شیر وحشی پیدا شد!"
+    save(); send(chat,msg)
+
+def daily(uid,chat,lottery=False):
+    u=user(uid); key="last_lottery" if lottery else "last_daily"; period=43200 if lottery else 86400
+    left=period-(time.time()-u[key])
+    if left>0: send(chat,f"😴 {int(left//3600)} ساعت و {int(left%3600//60)} دقیقه دیگه."); return
+    prize=random.choice([100,200,500,1000,2000,5000] if lottery else [50,100,150,200,300,500])
+    if vip(u): prize*=2
+    u[key]=time.time(); u["points"]+=prize; save()
+    send(chat,f"🎉 جایزه گرفتی! +{prize} 🪙\nموجودی: {u['points']}")
+
+def target_from(msg,parts):
+    if msg.get("reply_to_message"): return str(msg["reply_to_message"]["from"]["id"])
+    if len(parts)>1 and parts[1].startswith("@"):
+        name=parts[1][1:].lower()
+        for k,v in db["users"].items():
+            if v.get("username","").lower()==name: return k
+    return None
+
+def handle(msg):
+    chat=msg["chat"]["id"]; typ=msg["chat"].get("type","private"); uid=str(msg["from"]["id"])
+    text=(msg.get("text") or "").strip(); parts=text.split(); low=text.lower()
+    u=user(uid); u["name"]=msg["from"].get("first_name",""); u["username"]=msg["from"].get("username","")
+    if low.startswith("/start"):
+        send(chat,"👑🦁 به پادشاه شیرها خوش اومدی!\nدر گروه «غرش» کن و امتیاز بگیر.",keyboard(uid)); save(); return
+    if low.startswith("/givevip") and int(uid)==ADMIN_ID:
+        if len(parts)>1:
+            try:
+                t=user(int(parts[1])); days=max(1,min(365,int(parts[2]) if len(parts)>2 else 30))
+                t["vip"]=True;t["vip_until"]=time.time()+days*86400;save();send(chat,f"VIP برای {days} روز فعال شد.")
+            except Exception: send(chat,"فرمت: /givevip USER_ID [DAYS]")
+        return
+    if low.startswith("/coingereftamdayii") and int(uid)==ADMIN_ID:
+        try: u["points"]+=max(0,int(parts[1]));save()
+        except Exception: pass
+        return
+    if typ=="private": return
+    gid=chat
+    if text in ("غرش","roar"): roar(uid,chat,gid); return
+    if text in ("پروفایل","غرش‌هام","غرش هام","غرشام"): send(chat,profile(uid),keyboard(uid)); return
+    if text in ("شانس روزانه","daily"): daily(uid,chat); return
+    if text in ("قرعه‌کشی","lottery"): daily(uid,chat,True); return
+    if text in ("برترین‌ها","top"):
+        top=sorted(db["users"].items(),key=lambda x:x[1].get("points",0),reverse=True)[:10]
+        send(chat,"🏆 برترین‌ها\n"+"\n".join(f"{i}. {v.get('name') or 'ناشناس'} — {v.get('points',0)} 🪙" for i,(k,v) in enumerate(top,1)));return
+    if text in ("قوانین شیری","قوانین"): send(chat,"🦁 هر غرش امتیاز دارد. کول‌داون با سطح کمتر می‌شود. هر ۲۵ غرش گروهی یک شیر وحشی می‌آورد.");return
+    if text in ("ارتقا","ارتقای غرش","ارتقا غرش"):
+        cost=u["roar_upgrade"]*100;send(chat,f"ارتقای غرش: سطح {u['roar_upgrade']}\nهزینه: {cost} 🪙\nبرای خرید /upgrade");return
+    if low.startswith("/upgrade"):
+        cost=u["roar_upgrade"]*100
+        if u["roar_upgrade"]>=10: send(chat,"ارتقا به حداکثر رسیده.");return
+        if u["points"]<cost: send(chat,"امتیاز کافی نداری.");return
+        u["points"]-=cost;u["roar_upgrade"]+=1;save();send(chat,f"ارتقا انجام شد! سطح {u['roar_upgrade']}");return
+    if low.startswith("/deposit") or low.startswith("/withdraw"):
+        try:
+            amount=int(parts[1])
+            if amount<=0: raise ValueError()
+            if low.startswith("/deposit") and amount<=u["points"]: u["points"]-=amount;u["bank"]+=amount
+            elif low.startswith("/withdraw") and amount<=u["bank"]: u["bank"]-=amount;u["points"]+=amount
+            else: send(chat,"موجودی کافی نیست.");return
+            save();send(chat,f"عملیات انجام شد. امتیاز: {u['points']} | بانک: {u['bank']}")
+        except Exception: send(chat,"مبلغ را درست وارد کن.")
+        return
+    if low.startswith("/title "): u["title"]=text.split(maxsplit=1)[1][:40];save();send(chat,"لقب ثبت شد.");return
+    if low=="/hide": u["hidden"]=not u["hidden"];save();send(chat,f"مخفی: {u['hidden']}");return
+    if low=="/lock": u["locked"]=not u["locked"];save();send(chat,f"قفل: {u['locked']}");return
+    if low.startswith("/gift"):
+        target=target_from(msg,parts)
+        try: amount=int(parts[2]) if len(parts)>2 else 10
+        except Exception: amount=10
+        if not target or target==uid or amount<=0 or u["points"]<amount: send(chat,"روی پیام کاربر ریپلای کن: /gift [مبلغ]");return
+        t=user(target);u["points"]-=amount;t["points"]+=amount;u["gifts"]+=1;save();send(chat,f"🎁 {amount} امتیاز هدیه دادی!");return
+    if low.startswith("/marry"):
+        target=target_from(msg,parts)
+        if not target or target==uid: send(chat,"روی پیام طرف ریپلای کن و /marry بفرست.");return
+        t=user(target);t["pending_marriage"]=uid;save();send(chat,"💍 درخواست ازدواج فرستاده شد؛ طرف مقابل باید /acceptmarry بزند.");return
+    if low=="/acceptmarry":
+        proposer=u.get("pending_marriage")
+        if not proposer: send(chat,"درخواستی نداری.");return
+        if u["married_to"] or user(proposer)["married_to"]: send(chat,"یکی از شما متأهل است.");return
+        u["married_to"]=proposer;user(proposer)["married_to"]=uid;u["pending_marriage"]=None;save();send(chat,"💍 ازدواج ثبت شد!");return
+    if low=="/divorce":
+        ex=u["married_to"]
+        if not ex: send(chat,"ازدواج نکردی.");return
+        u["married_to"]=None;user(ex)["married_to"]=None;save();send(chat,"💔 طلاق ثبت شد.");return
+    if low.startswith("/home"):
+        if u["home"]: send(chat,"خونه داری.");return
+        if u["points"]<500: send(chat,"برای خونه ۵۰۰ امتیاز لازمه.");return
+        u["points"]-=500;u["home"]=True;save();send(chat,"🏠 خونه شیری ساخته شد!");return
+    if low.startswith("/duel"):
+        target=target_from(msg,parts)
+        if not target or target==uid: send(chat,"روی پیام حریف ریپلای کن و /duel بفرست.");return
+        user(target)["pending_duel"]=uid;save();send(chat,"⚔️ چالش فرستاده شد؛ حریف /acceptduel یا /declineduel بزند.");return
+    if low=="/acceptduel":
+        challenger=u.get("pending_duel")
+        if not challenger: send(chat,"چالشی نداری.");return
+        winner=random.choice([uid,challenger]);user(challenger)["pending_duel"]=None
+        user(winner)["duels_won"]+=1;user(winner)["points"]+=50;save()
+        send(chat,f"⚔️ دوئل تمام شد! برنده: {user(winner)['name']} +۵۰ امتیاز");return
+    if low=="/declineduel":
+        u["pending_duel"]=None;save();send(chat,"چالش رد شد.");return
+
+def handle_callback(cb):
+    callback(cb["id"])
+    uid=str(cb["from"]["id"]); chat=cb["message"]["chat"]["id"]; data=cb.get("data","")
+    action,_,owner=data.partition(":")
+    if owner and owner!=uid: callback(cb["id"],"این دکمه برای تو نیست!");return
+    if action=="roar": roar(uid,chat,chat)
+    elif action=="profile": send(chat,profile(uid),keyboard(uid))
+    elif action=="daily": daily(uid,chat)
+    elif action=="lottery": daily(uid,chat,True)
+    elif action=="top":
+        top=sorted(db["users"].items(),key=lambda x:x[1].get("points",0),reverse=True)[:10]
+        send(chat,"🏆 برترین‌ها\n"+"\n".join(f"{i}. {v.get('name') or 'ناشناس'} — {v.get('points',0)}" for i,(k,v) in enumerate(top,1)))
+    elif action=="upgrade": send(chat,"برای ارتقا /upgrade را بفرست.")
+    elif action=="bank": send(chat,f"🏦 موجودی: {user(uid)['points']} | بانک: {user(uid)['bank']}")
+    elif action=="rules": send(chat,"🦁 هر غرش امتیاز دارد؛ هر ۲۵ غرش گروهی یک شیر وحشی می‌آورد.")
+
+def main():
+    if not TOKEN: raise SystemExit("Set BALE_BOT_TOKEN in GitHub Actions Secrets.")
+    offset=db.get("last_offset")
+    logging.info("%s started; users=%d",NAME,len(db["users"]))
+    while True:
+        try:
+            r=S.get(f"{API}/getUpdates",params={"offset":offset,"timeout":25},timeout=35)
+            r.raise_for_status(); payload=r.json()
+            if not payload.get("ok",True): raise RuntimeError(payload)
+            for upd in payload.get("result",[]):
+                offset=upd["update_id"]+1
+                try:
+                    with LOCK:
+                        if "message" in upd: handle(upd["message"])
+                        elif "callback_query" in upd: handle_callback(upd["callback_query"])
+                        db["last_offset"]=offset;save()
+                except Exception: logging.exception("update %s failed",upd.get("update_id"))
+        except KeyboardInterrupt: break
+        except Exception: logging.exception("poll failed");time.sleep(2)
+    if store:
+        try: store.flush()
+        except Exception: logging.exception("final storage flush failed")
+
+if __name__=="__main__": main()
