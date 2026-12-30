@@ -113,7 +113,10 @@ def daily(uid,chat,lottery=False):
     send(chat,f"🎉 جایزه گرفتی! +{prize} 🪙\nموجودی: {u['points']}")
 
 def target_from(msg,parts):
-    if msg.get("reply_to_message"): return str(msg["reply_to_message"]["from"]["id"])
+    replied = msg.get("reply_to_message") or {}
+    replied_sender = replied.get("from")
+    if isinstance(replied_sender, dict) and replied_sender.get("id") is not None:
+        return str(replied_sender["id"])
     if len(parts)>1 and parts[1].startswith("@"):
         name=parts[1][1:].lower()
         for k,v in db["users"].items():
@@ -121,9 +124,20 @@ def target_from(msg,parts):
     return None
 
 def handle(msg):
-    chat=msg["chat"]["id"]; typ=msg["chat"].get("type","private"); uid=str(msg["from"]["id"])
-    text=(msg.get("text") or "").strip(); parts=text.split(); low=text.lower()
-    u=user(uid); u["name"]=msg["from"].get("first_name",""); u["username"]=msg["from"].get("username","")
+    # Channel posts, anonymous-admin messages and service updates may not have
+    # a normal "from" user. Ignore them safely instead of crashing the poller.
+    chat_obj = msg.get("chat") or {}
+    sender = msg.get("from")
+    if not chat_obj.get("id"):
+        logging.info("Ignoring message without chat id")
+        return
+    if not isinstance(sender, dict) or sender.get("id") is None:
+        logging.info("Ignoring non-user message (chat=%s, keys=%s)",
+                     chat_obj.get("id"), ",".join(msg.keys()))
+        return
+    chat=chat_obj["id"]; typ=chat_obj.get("type","private"); uid=str(sender["id"])
+    text=(msg.get("text") or msg.get("caption") or "").strip(); parts=text.split(); low=text.lower()
+    u=user(uid); u["name"]=sender.get("first_name",""); u["username"]=sender.get("username","")
     if low.startswith("/start"):
         send(chat,"👑🦁 به پادشاه شیرها خوش اومدی!\nدر گروه «غرش» کن و امتیاز بگیر.",keyboard(uid)); save(); return
     if low.startswith("/givevip") and int(uid)==ADMIN_ID:
