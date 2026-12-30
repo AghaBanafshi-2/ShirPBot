@@ -52,7 +52,7 @@ def api(method, data=None, timeout=12):
     return out
 
 def send(chat,text,markup=None,reply=None):
-    p={"chat_id":chat,"text":text}
+    p={"chat_id":chat,"text":text,"parse_mode":"HTML"}
     if markup: p["reply_markup"]=markup
     if reply: p["reply_to_message_id"]=reply
     try: return api("sendMessage",p,8)
@@ -228,11 +228,12 @@ def handle(msg):
         try: u["points"]+=max(0,int(parts[1]));save()
         except Exception: pass
         return
+    # این فرمان متنی باید در خصوصی و گروه هر دو جواب بدهد.
+    if text in ("ارتقا", "ارتقای غرش", "ارتقا غرش", "ارتقاء", "ارتقاء غرش"):
+        upgrade_menu(uid, chat); return
     if typ=="private": return
     gid=chat
     if text in ("غرش","roar"): roar(uid,chat,gid); return
-    if text in ("ارتقا", "ارتقای غرش", "ارتقا غرش", "ارتقاء", "ارتقاء غرش"):
-        upgrade_menu(uid, chat); return
     if text in ("ماموریت‌های شیری", "ماموریت ها", "ماموریت"):
         send(chat, "╭━━━━━━━ ✍️ ━━━━━━━╮\n<b>ماموریت‌های شیری</b>\n╰━━━━━━━━━━━━━━━━━━╯\n\n🦁 غرش کن و امتیاز جمع کن!\n━━━━━━━━━━━━━━━━━━\n🎯 ماموریت‌ها در حال گسترش‌اند.", keyboard(uid)); return
     if text in ("فروشگاه شیری", "فروشگاه"):
@@ -247,13 +248,6 @@ def handle(msg):
         top=sorted(db["users"].items(),key=lambda x:x[1].get("points",0),reverse=True)[:10]
         send(chat,"🏆 برترین‌ها\n"+"\n".join(f"{i}. {v.get('name') or 'ناشناس'} — {v.get('points',0)} 🪙" for i,(k,v) in enumerate(top,1)));return
     if text in ("قوانین شیری","قوانین"): send(chat,"🦁 هر غرش امتیاز دارد. کول‌داون با سطح کمتر می‌شود. هر ۲۵ غرش گروهی یک شیر وحشی می‌آورد.");return
-    if text in ("ارتقا","ارتقای غرش","ارتقا غرش"):
-        cost=u["roar_upgrade"]*100;send(chat,f"ارتقای غرش: سطح {u['roar_upgrade']}\nهزینه: {cost} 🪙\nبرای خرید /upgrade");return
-    if low.startswith("/upgrade"):
-        cost=u["roar_upgrade"]*100
-        if u["roar_upgrade"]>=10: send(chat,"ارتقا به حداکثر رسیده.");return
-        if u["points"]<cost: send(chat,"امتیاز کافی نداری.");return
-        u["points"]-=cost;u["roar_upgrade"]+=1;save();send(chat,f"ارتقا انجام شد! سطح {u['roar_upgrade']}");return
     if low.startswith("/deposit") or low.startswith("/withdraw"):
         try:
             amount=int(parts[1])
