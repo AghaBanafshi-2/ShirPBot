@@ -63,10 +63,65 @@ def callback(cb_id,text=""):
     except Exception: pass
 
 def keyboard(uid):
-    rows=[["🦁 غرش کن","roar"],["🪪 پروفایل","profile"],["🎁 شانس روزانه","daily"],
-          ["🎰 قرعه‌کشی","lottery"],["🦁⬆️ ارتقای غرش","upgrade"],["🏆 برترین‌ها","top"],
-          ["🏦 بانک","bank"],["📚 قوانین","rules"]]
-    return {"inline_keyboard":[[{"text":t,"callback_data":f"{c}:{uid}"}] for t,c in rows]}
+    # منوی شیشه‌ای اصلی با چینش دو ستونه و گزینه‌های کامل‌تر
+    rows = [
+        [("🦁 غرش کن", "roar"), ("🪪 پروفایل", "profile")],
+        [("🎁 شانس روزانه", "daily"), ("🎰 قرعه‌کشی", "lottery")],
+        [("🦁⬆️ ارتقای غرش", "upgrade"), ("🏆 برترین‌ها", "top")],
+        [("✍️ ماموریت‌ها", "missions"), ("🛍 فروشگاه", "shop")],
+        [("🏦 بانک", "bank"), ("📚 قوانین", "rules")],
+    ]
+    return {"inline_keyboard": [
+        [{"text": title, "callback_data": f"{action}:{uid}"} for title, action in row]
+        for row in rows
+    ]}
+
+WELCOME = """╭━━━━━━━ 👑🦁 ━━━━━━━╮
+   <b>پادشاه شیرها</b>
+╰━━━━━━━ 🌍 ━━━━━━━╯
+
+🌘 به دشت بزرگ شیرها خوش اومدی!
+اینجا هر شیر برای به‌دست آوردن قدرت باید غرش کنه.
+
+━━━━━━━━━━━━━━━━━━
+
+🪙 هر غرش = دریافت غرش‌پوینت
+⚡ با بالا رفتن سطح، قوی‌تر می‌شی
+🦁 هر ۲۵ غرش گروهی، یک شیر وحشی پیدا می‌شه
+
+━━━━━━━━━━━━━━━━━━
+
+✨ از دکمه‌های شیشه‌ای استفاده کن یا توی گروه بنویس:
+▫️ غرش
+▫️ پروفایل
+▫️ ارتقا
+▫️ شانس روزانه
+▫️ قرعه‌کشی
+▫️ برترین‌ها
+▫️ ماموریت‌های شیری
+▫️ فروشگاه شیری
+▫️ بانک شیری
+▫️ قوانین شیری
+
+👑 ببین کی پادشاه این دشته!"""
+
+RULES = """╭━━━━━━━ 📚 ━━━━━━━╮
+   <b>قوانین پادشاه شیرها</b>
+╰━━━━━━━ 🦁 ━━━━━━━╯
+
+🦁 هر غرش برایت غرش‌پوینت می‌آورد.
+⌛️ بین غرش‌ها باید کمی استراحت کنی.
+⚡️ هرچه سطح بالاتر برود، زمان انتظار کمتر می‌شود.
+🏦 می‌توانی امتیازهایت را در بانک نگه داری.
+💍 ازدواج، هدیه و دوئل هم بخشی از زندگی در دشت‌اند.
+
+━━━━━━━━━━━━━━━━━━
+
+🦁 هر ۲۵ غرش در گروه = یک شیر وحشی!
+
+━━━━━━━━━━━━━━━━━━
+
+❤️ خوش بگذره؛ مراقب قلمروت باش!"""
 
 def level(roars):
     if roars<10:return 1
@@ -123,6 +178,28 @@ def target_from(msg,parts):
             if v.get("username","").lower()==name: return k
     return None
 
+def upgrade_menu(uid, chat):
+    u = user(uid)
+    current = u["roar_upgrade"]
+    cost = current * 100
+    if current >= 10:
+        send(chat, "╭━━━━━━━ 🦁⬆️ ━━━━━━━╮\n<b>ارتقای غرش</b>\n╰━━━━━━━━━━━━━━━━━━╯\n\n👑 غرش تو به حداکثر قدرت رسیده!\n\n━━━━━━━━━━━━━━━━━━", keyboard(uid))
+        return
+    send(chat, f"╭━━━━━━━ 🦁⬆️ ━━━━━━━╮\n<b>ارتقای غرش</b>\n╰━━━━━━━━━━━━━━━━━━╯\n\n🦁 سطح فعلی: {current}\n✨ سطح بعدی: {current + 1}\n🪙 هزینه: {cost} غرش‌پوینت\n\n━━━━━━━━━━━━━━━━━━\n\n👇 برای ارتقا دکمه شیشه‌ای زیر رو بزن!", {"inline_keyboard":[[{"text":"🦁⬆️ ارتقا بده","callback_data":f"do_upgrade:{uid}"}],[{"text":"🔙 برگشت","callback_data":f"back:{uid}"}]]})
+
+def do_upgrade(uid, chat):
+    u = user(uid)
+    cost = u["roar_upgrade"] * 100
+    if u["roar_upgrade"] >= 10:
+        send(chat, "👑 غرش تو به بالاترین سطح رسیده!")
+    elif u["points"] < cost:
+        send(chat, f"😿 امتیازت کافی نیست!\n🪙 امتیاز لازم: {cost}\n🪙 موجودی تو: {u['points']}")
+    else:
+        u["points"] -= cost
+        u["roar_upgrade"] += 1
+        save()
+        send(chat, f"╭━━━━━━━ 🎉 ━━━━━━━╮\n<b>ارتقا موفق بود!</b>\n╰━━━━━━━━━━━━━━━━━━╯\n\n🦁 سطح ارتقا: {u['roar_upgrade']}\n🪙 امتیاز باقی‌مانده: {u['points']}\n\n━━━━━━━━━━━━━━━━━━", keyboard(uid))
+
 def handle(msg):
     # Channel posts, anonymous-admin messages and service updates may not have
     # a normal "from" user. Ignore them safely instead of crashing the poller.
@@ -139,7 +216,7 @@ def handle(msg):
     text=(msg.get("text") or msg.get("caption") or "").strip(); parts=text.split(); low=text.lower()
     u=user(uid); u["name"]=sender.get("first_name",""); u["username"]=sender.get("username","")
     if low.startswith("/start"):
-        send(chat,"👑🦁 به پادشاه شیرها خوش اومدی!\nدر گروه «غرش» کن و امتیاز بگیر.",keyboard(uid)); save(); return
+        send(chat,WELCOME,keyboard(uid)); save(); return
     if low.startswith("/givevip") and int(uid)==ADMIN_ID:
         if len(parts)>1:
             try:
@@ -154,6 +231,15 @@ def handle(msg):
     if typ=="private": return
     gid=chat
     if text in ("غرش","roar"): roar(uid,chat,gid); return
+    if text in ("ارتقا", "ارتقای غرش", "ارتقا غرش", "ارتقاء", "ارتقاء غرش"):
+        upgrade_menu(uid, chat); return
+    if text in ("ماموریت‌های شیری", "ماموریت ها", "ماموریت"):
+        send(chat, "╭━━━━━━━ ✍️ ━━━━━━━╮\n<b>ماموریت‌های شیری</b>\n╰━━━━━━━━━━━━━━━━━━╯\n\n🦁 غرش کن و امتیاز جمع کن!\n━━━━━━━━━━━━━━━━━━\n🎯 ماموریت‌ها در حال گسترش‌اند.", keyboard(uid)); return
+    if text in ("فروشگاه شیری", "فروشگاه"):
+        send(chat, "╭━━━━━━━ 🛍 ━━━━━━━╮\n<b>فروشگاه استایل</b>\n╰━━━━━━━━━━━━━━━━━━╯\n\n🎨 استایل‌های شیری به‌زودی!", keyboard(uid)); return
+    if text in ("بانک شیری", "بانک"):
+        send(chat, f"╭━━━━━━━ 🏦 ━━━━━━━╮\n<b>بانک شیری</b>\n╰━━━━━━━━━━━━━━━━━━╯\n\n🪙 کیف پول: {u['points']}\n🏦 سپرده: {u['bank']}\n\n━━━━━━━━━━━━━━━━━━\nبرای واریز: /deposit مبلغ\nبرای برداشت: /withdraw مبلغ", keyboard(uid)); return
+    if text in ("قوانین شیری", "قوانین"): send(chat, RULES, keyboard(uid)); return
     if text in ("پروفایل","غرش‌هام","غرش هام","غرشام"): send(chat,profile(uid),keyboard(uid)); return
     if text in ("شانس روزانه","daily"): daily(uid,chat); return
     if text in ("قرعه‌کشی","lottery"): daily(uid,chat,True); return
@@ -229,7 +315,11 @@ def handle_callback(cb):
     elif action=="top":
         top=sorted(db["users"].items(),key=lambda x:x[1].get("points",0),reverse=True)[:10]
         send(chat,"🏆 برترین‌ها\n"+"\n".join(f"{i}. {v.get('name') or 'ناشناس'} — {v.get('points',0)}" for i,(k,v) in enumerate(top,1)))
-    elif action=="upgrade": send(chat,"برای ارتقا /upgrade را بفرست.")
+    elif action=="upgrade": upgrade_menu(uid, chat)
+    elif action=="do_upgrade": do_upgrade(uid, chat)
+    elif action=="back": send(chat, WELCOME, keyboard(uid))
+    elif action=="missions": send(chat, "╭━━━━━━━ ✍️ ━━━━━━━╮\n<b>ماموریت‌های شیری</b>\n╰━━━━━━━━━━━━━━━━━━╯\n\n🦁 غرش کن و امتیاز جمع کن!\n━━━━━━━━━━━━━━━━━━", keyboard(uid))
+    elif action=="shop": send(chat, "╭━━━━━━━ 🛍 ━━━━━━━╮\n<b>فروشگاه استایل</b>\n╰━━━━━━━━━━━━━━━━━━╯\n\n🎨 استایل‌های شیری به‌زودی!", keyboard(uid))
     elif action=="bank": send(chat,f"🏦 موجودی: {user(uid)['points']} | بانک: {user(uid)['bank']}")
     elif action=="rules": send(chat,"🦁 هر غرش امتیاز دارد؛ هر ۲۵ غرش گروهی یک شیر وحشی می‌آورد.")
 
