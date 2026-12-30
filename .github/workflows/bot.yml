@@ -17,7 +17,7 @@ permissions:
 
 concurrency:
   group: shirpbot-single-instance
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   run:
