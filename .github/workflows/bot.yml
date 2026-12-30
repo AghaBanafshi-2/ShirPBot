@@ -2,6 +2,13 @@ name: ShirPBot
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "bot.py"
+      - "storage.py"
+      - "requirements.txt"
+      - ".github/workflows/bot.yml"
   schedule:
     - cron: "17 */5 * * *"
 
@@ -14,14 +21,13 @@ concurrency:
 
 jobs:
   run:
-    if: hashFiles('bot.py') != ''
     runs-on: ubuntu-latest
     timeout-minutes: 350
     steps:
       - name: Checkout default branch
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.repository.default_branch }}
+          ref: ${{ github.event.repository.default_branch || github.ref_name }}
           persist-credentials: true
 
       - name: Set up Python
@@ -38,4 +44,5 @@ jobs:
           BALE_BOT_TOKEN: ${{ secrets.BALE_BOT_TOKEN }}
           GITHUB_TOKEN: ${{ github.token }}
           GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_REF_NAME: ${{ github.event.repository.default_branch || github.ref_name }}
         run: python bot.py
