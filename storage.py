@@ -14,7 +14,7 @@ import requests
 
 
 class GitHubJSONStore:
-    def __init__(self, path="shir_padeshah.json", debounce=1.0):
+    def __init__(self, path="shir_padeshah.json", legacy_remote_path=None, debounce=0.7):
         self.path = Path(path)
         self.debounce = debounce
         self.token = os.getenv("GITHUB_TOKEN", "")
@@ -35,6 +35,13 @@ class GitHubJSONStore:
         self._sha = None
         self._last_error = None
         self._worker = None
+
+    def schedule_commit(self):
+        if not self._worker or not self._worker.is_alive():
+            self.start()
+        with self._lock:
+            self._dirty = True
+            self._changed.set()
 
     def load(self, default=None):
         if not self.path.exists():
