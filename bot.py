@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """پادشاه شیرها — ربات بله"""
-import os, time, json, random, logging, threading
+import os, time, json, random, logging, threading, signal
 import requests
 from storage import GitHubJSONStore
 
@@ -27,15 +27,23 @@ def load():
     d.setdefault("users",{}); d.setdefault("groups",{}); d.setdefault("last_offset",None)
     return d
 
-db=load()
-store=GitHubJSONStore(DB_FILE, "shir_padeshah.json") if os.getenv("GITHUB_TOKEN") else None
+store = GitHubJSONStore(DB_FILE) if os.getenv("GITHUB_TOKEN") else None
+# آخرین نسخهٔ دیتابیس از GitHub پیش از شروع دریافت پیام‌ها بارگذاری می‌شود.
+try:
+    db = store.load_remote(default=load()) if store else load()
+except Exception:
+    logging.exception("Could not load latest GitHub database; refusing stale startup")
+    raise
+
 def save():
     tmp=DB_FILE+".tmp"
-    with open(tmp,"w",encoding="utf-8") as f: json.dump(db,f,ensure_ascii=False,separators=(",",":"))
+    with open(tmp,"w",encoding="utf-8") as f:
+        json.dump(db,f,ensure_ascii=False,separators=(",",":"))
+        f.flush()
+        os.fsync(f.fileno())
     os.replace(tmp,DB_FILE)
     if store:
-        try: store.schedule_commit()
-        except Exception: logging.exception("storage schedule failed")
+        store.schedule_commit()
 
 def user(uid):
     u=db["users"].setdefault(str(uid),{})
@@ -317,27 +325,48 @@ def handle_callback(cb):
     elif action=="bank": send(chat,f"🏦 موجودی: {user(uid)['points']} | بانک: {user(uid)['bank']}")
     elif action=="rules": send(chat,"🦁 هر غرش امتیاز دارد؛ هر ۲۵ غرش گروهی یک شیر وحشی می‌آورد.")
 
+STOP = threading.Event()
+
+def _request_shutdown(signum, frame):
+    logging.warning("Received shutdown signal %s; finishing current update", signum)
+    STOP.set()
+
 def main():
     if not TOKEN: raise SystemExit("Set BALE_BOT_TOKEN in GitHub Actions Secrets.")
+    if store and not (store.token and store.repo):
+        raise SystemExit("GitHub persistence requires GITHUB_TOKEN and GITHUB_REPOSITORY.")
+    signal.signal(signal.SIGTERM,_request_shutdown)
+    signal.signal(signal.SIGINT,_request_shutdown)
     offset=db.get("last_offset")
-    logging.info("%s started; users=%d",NAME,len(db["users"]))
-    while True:
-        try:
-            r=S.get(f"{API}/getUpdates",params={"offset":offset,"timeout":25},timeout=35)
-            r.raise_for_status(); payload=r.json()
-            if not payload.get("ok",True): raise RuntimeError(payload)
-            for upd in payload.get("result",[]):
-                offset=upd["update_id"]+1
-                try:
-                    with LOCK:
-                        if "message" in upd: handle(upd["message"])
-                        elif "callback_query" in upd: handle_callback(upd["callback_query"])
-                        db["last_offset"]=offset;save()
-                except Exception: logging.exception("update %s failed",upd.get("update_id"))
-        except KeyboardInterrupt: break
-        except Exception: logging.exception("poll failed");time.sleep(2)
-    if store:
-        try: store.flush()
-        except Exception: logging.exception("final storage flush failed")
+    logging.info("%s started; users=%d; latest remote database loaded",NAME,len(db["users"]))
+    try:
+        while not STOP.is_set():
+            try:
+                r=S.get(f"{API}/getUpdates",params={"offset":offset,"timeout":25},timeout=35)
+                r.raise_for_status(); payload=r.json()
+                if not payload.get("ok",True): raise RuntimeError(payload)
+                for upd in payload.get("result",[]):
+                    if STOP.is_set(): break
+                    offset=upd["update_id"]+1
+                    try:
+                        with LOCK:
+                            if "message" in upd: handle(upd["message"])
+                            elif "callback_query" in upd: handle_callback(upd["callback_query"])
+                            db["last_offset"]=offset
+                            save()
+                    except Exception: logging.exception("update %s failed",upd.get("update_id"))
+            except requests.RequestException:
+                logging.exception("poll network error"); STOP.wait(2)
+            except Exception:
+                logging.exception("poll failed"); STOP.wait(2)
+    finally:
+        if store:
+            logging.info("Flushing final database snapshot to GitHub...")
+            if not store.flush(timeout=60):
+                logging.error("Final database flush failed: %s",store._last_error)
+            store.close()
+        S.close()
+        logging.info("Bot stopped")
 
-if __name__=="__main__": main()
+if __name__=="__main__":
+    main()
